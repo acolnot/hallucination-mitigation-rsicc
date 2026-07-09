@@ -8,7 +8,6 @@ from transformers import AutoTokenizer, AutoModelForCausalLM
 # DYNAMIC PATH
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 TAGS_DIR = PROJECT_ROOT / "data" / "tags"
-OUTPUT_PATH = PROJECT_ROOT / "data" / "tags"/ "final_tags.json"
 DETECTOR_FILES = ["yolo_tags.json", "dino_tags.json", "ova_tags.json"]
 
 def get_consensus_tags(all_detections_for_image):
@@ -20,11 +19,40 @@ def get_consensus_tags(all_detections_for_image):
 
 def aggregate_via_llm(all_dets, model, tokenizer, device):
     """LLM-based: Uses the VLM to resolve detector conflicts."""
-    prompt = f"Detectors provided these labels: {str(all_dets)}. Reconcile these into a concise summary."
-    inputs = tokenizer(prompt, return_tensors="pt").to(device)
+    system_prompt = (
+        "You are an expert satellite imagery analyst. "
+        "Reconcile the provided detector outputs into a concise summary of land-cover changes. "
+        "Follow these rules strictly:\n"
+        "- Use only these labels: 'building', 'road', 'vegetation', 'water', 'vehicle'.\n"
+        "- Use only these actions: 'appeared', 'disappeared', 'remained unchanged'.\n"
+        "- Format: comma-separated phrases (e.g., 'building appeared, road remained unchanged').\n"
+        "- Output ONLY labels and actions. Do not include reasoning, headers, or numbering."
+    )
+
+    user_prompt = f"Detectors provided these labels: {str(all_dets)}."
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt}
+    ]
+    encoded = tokenizer.apply_chat_template(
+        messages, 
+        add_generation_prompt=True, 
+        return_tensors="pt"
+    )
+    inputs = encoded.input_ids.to(device)
+    attention_mask = encoded.attention_mask.to(device)
     with torch.no_grad():
-        outputs = model.generate(**inputs, max_new_tokens=50)
-    return tokenizer.decode(outputs[0], skip_special_tokens=True)
+        outputs = model.generate(
+            inputs, 
+            attention_mask=attention_mask,
+            max_new_tokens=40,
+            do_sample=False,
+            pad_token_id=tokenizer.eos_token_id
+        )
+    input_length = inputs.shape[1]
+    response = tokenizer.decode(outputs[0][input_length:], skip_special_tokens=True)
+    return response.strip()
 
 def create_unified_caption(tags_a, tags_b):
     """Converts tags into the requested 'noun verb' format."""
@@ -41,6 +69,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--strategy", choices=["rule", "llm"], default="rule")
     parser.add_argument("--output_name", default="report_rule")
+    parser.add_argument("--llm_id", default="mistralai/Mistral-7B-v0.3")
     args = parser.parse_args()
 
     # Load data
@@ -51,8 +80,21 @@ def main():
     model, tokenizer, device = None, None, "cpu"
     if args.strategy == "llm":
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-7B")
-        model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2.5-7B").to(device).eval()
+        print(f"Loading {args.llm_id} for aggregation...")
+        tokenizer = AutoTokenizer.from_pretrained(args.llm_id)
+        # Force the template if it's missing or not detected
+        if tokenizer.chat_template is None:
+            tokenizer.chat_template = (
+                "{% for message in messages %}"
+                "{{ bos_token + message['role'] + '\\n' + message['content'] + eos_token + '\\n' }}"
+                "{% endfor %}"
+                "{% if add_generation_prompt %}{{ bos_token + 'assistant\\n' }}{% endif %}"
+            )
+        model = AutoModelForCausalLM.from_pretrained(
+            args.llm_id, 
+            torch_dtype=torch.float16, 
+            device_map="auto"
+        ).eval()
 
     final_guidance = {}
     for img_name in image_keys:
@@ -64,9 +106,9 @@ def main():
         else:
             final_guidance[img_name] = aggregate_via_llm(all_dets, model, tokenizer, device)
 
-    with open(OUTPUT_PATH, "w") as f:
+    with open(TAGS_DIR / args.output_name, "w") as f:
         json.dump(final_guidance, f, indent=4)
-    print(f"Success! Guidance ({args.strategy}) saved to {OUTPUT_PATH}")
+    print(f"Success! Guidance ({args.strategy}) saved to {TAGS_DIR / args.output_name}")
 
 if __name__ == "__main__":
     main()

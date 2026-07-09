@@ -13,8 +13,9 @@ project_root = current_dir.parent
 
 def load_inference_model(args, device):
     model = VLM(fusion_type=args.fusion_type, llm_model=args.llm_model, vision_type=args.vision_type)
-    checkpoint = torch.load(args.checkpoint, map_location=device)
+    checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=False)
     model.load_state_dict(checkpoint, strict=False)
+    print("Successfully loaded projector weights!")
     model.to(device).eval()
     return model
 
@@ -39,14 +40,21 @@ def run_model_forward(sample, model, tokenizer, args, device):
 
 def caption_dataset(args):
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-7B", trust_remote_code=True)
     model = load_inference_model(args, device)
     evaluator = Metrics(device)
     
     # Load data (SecondCCDataset handles gt_changes/POPE probes automatically)
     from data_loader import SecondCCDataset
-    test_ds = SecondCCDataset(project_root/"data/SECOND-CC-AUG.json", project_root/"data", split="test")
-    
+    test_ds = SecondCCDataset(project_root/"data/SECOND-CC-AUG.json", 
+                              project_root/"data", 
+                              tags_cache_name = args.tags_cache,
+                              split="test",
+                              llm_model = args.llm_model,
+                              llm_prompt = args.prompt
+                              )
+
+    tokenizer = test_ds.tokenizer
+
     all_preds, all_targets, all_records = [], [], []
 
     for i in tqdm(range(len(test_ds)), desc="Testing"):

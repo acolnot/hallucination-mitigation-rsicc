@@ -50,6 +50,7 @@ def test_dataloader(split="train", caption_method="random", merge_captions_path=
         print(f"Prompt Lengths:     {batch['prompt_len']}")           # Expected: tensor([len, len])
         print(f"\nSample Image ID:    {batch['image_id'][0]}")
         print(f"Sample Caption:     {batch['raw_caption'][0]}")
+        print(f"GT_change : {batch['gt_changes']}")
         print("-" * 50)
         
     except StopIteration:

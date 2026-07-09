@@ -11,3 +11,4 @@ evaluate_merged_captions.sh
 merge_captions.sh
 src/utils/plots/
 ITC-OVAD/
+logits_log.txt

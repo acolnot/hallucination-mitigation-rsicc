@@ -4,6 +4,8 @@ import timm
 import torch.nn as nn
 from huggingface_hub import hf_hub_download
 from transformers import CLIPVisionModel, AutoModelForCausalLM, AutoConfig
+from peft import LoraConfig, get_peft_model
+
 
 class Projector(nn.Module):
     def __init__(self, vision_dim, llm_dim=2048):
@@ -11,7 +13,8 @@ class Projector(nn.Module):
         self.model = nn.Sequential(
             nn.Linear(vision_dim, llm_dim),
             nn.GELU(),
-            nn.Linear(llm_dim, llm_dim)
+            nn.Linear(llm_dim, llm_dim),
+            nn.LayerNorm(llm_dim)
         )
 
     def forward(self, x):
@@ -51,6 +54,15 @@ class VLM(nn.Module):
         print(f"Fetching config for {hf_model_id} to determine hidden dimension …")
         llm_dim = AutoConfig.from_pretrained(hf_model_id, trust_remote_code=True).hidden_size
 
+        from transformers import AutoTokenizer
+        tokenizer = AutoTokenizer.from_pretrained(hf_model_id, trust_remote_code=True)
+        self.pad_token_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
+        
+        # Search the vocabulary for the token string
+        self.im_start_id = tokenizer.convert_tokens_to_ids("<|im_start|>")
+        # Ensure we get the ID for 'assistant' as a standalone token
+        self.assistant_word_id = tokenizer.encode("assistant", add_special_tokens=False)[0]
+
         self.projector = Projector(vision_dim=self.proj_in_dim, llm_dim=llm_dim)
 
         print(f"Loading LLM: {hf_model_id}")
@@ -64,8 +76,23 @@ class VLM(nn.Module):
         # Freeze vision encoder and LLM, only the projector is trained
         for param in self.vision_encoder.parameters():
             param.requires_grad = False
-        for param in self.language_model.parameters():
+        #for param in self.language_model.parameters():
+        #    param.requires_grad = False
+        # Replace with PEFT LoRA injection:
+        for param in self.vision_encoder.parameters():
             param.requires_grad = False
+            
+        print("Applying LoRA to the LLM...")
+        lora_config = LoraConfig(
+            r=16,
+            lora_alpha=32,
+            target_modules=["q_proj", "k_proj", "v_proj", "o_proj"], 
+            lora_dropout=0.05,
+            bias="none",
+            task_type="CAUSAL_LM"
+        )
+        self.language_model = get_peft_model(self.language_model, lora_config)
+        self.language_model.print_trainable_parameters()
 
 
     # Vision-encoder factory
@@ -90,15 +117,22 @@ class VLM(nn.Module):
         )
     
     def _apply_patch_to_openclip(self, vision_model):
-        """Applies the 256-token monkey patch to any OpenCLIP visual model."""
+        """Applies the 256-token monkey patch and extracts features from the penultimate layer to any OpenCLIP visual model."""
         def patched_forward(x):
+            # 1. Initial Convolutional projection
             x = vision_model.conv1(x)  
             x = x.reshape(x.shape[0], x.shape[1], -1).permute(0, 2, 1)  
-            x = torch.cat([vision_model.class_embedding.to(x.dtype) + torch.zeros(x.shape[0], 1, x.shape[-1], dtype=x.dtype, device=x.device), x], dim=1)  
+            # 2. Add CLS token and Positional Embeddings
+            x = torch.cat([vision_model.class_embedding.to(x.dtype) 
+                           + torch.zeros(x.shape[0], 1, x.shape[-1], 
+                                         dtype=x.dtype, device=x.device), x], dim=1)  
             x = x + vision_model.positional_embedding.to(x.dtype)
             x = vision_model.ln_pre(x)
-            x = x.permute(1, 0, 2)  
-            x = vision_model.transformer(x)
+            x = x.permute(1, 0, 2)
+            # Iterate through all but the last resblock
+            num_blocks = len(vision_model.transformer.resblocks)
+            for i in range(num_blocks - 1):
+                x = vision_model.transformer.resblocks[i](x)
             x = x.permute(1, 0, 2)  
             x = vision_model.ln_post(x)
             return x
@@ -192,6 +226,38 @@ class VLM(nn.Module):
         except Exception as e:
             print(f"GeoRSCLIP weights unavailable ({e}). Falling back to standard OpenCLIP.")
             return self._load_openclip(model_name)
+    
+
+    def _get_splice_idx(self, input_ids):
+        """Locates the index immediately after <|im_start|> assistant."""
+        # Find all positions of <|im_start|>
+        starts = (input_ids == self.im_start_id).nonzero(as_tuple=True)[1]
+        
+        # Look for the sequence: <|im_start|> followed by 'assistant'
+        for idx in starts:
+            if idx + 1 < input_ids.shape[1] and input_ids[0, idx + 1] == self.assistant_word_id:
+                return idx + 2 # +2 skips both tokens to reach the start of the caption
+        
+        # Fallback to 0 if the pattern is not found (though it should be)
+        return 0
+    
+    def log_logits(self, logits, tokenizer, filename="logits_log.txt"):
+        """Dumps the top-5 predicted tokens and their probabilities to a text file."""
+        # Ensure logits are on CPU for inspection
+        probs = torch.softmax(logits.detach().cpu(), dim=-1)
+        top_probs, top_indices = torch.topk(probs.flatten(), 5)
+        
+        with open(filename, "a") as f:
+            f.write("--- Next Token Distribution ---\n")
+            for i in range(5):
+                # .item() on a 0-d tensor of a single element is safe
+                prob_val = top_probs[i].item()
+                token_idx = top_indices[i].item()
+                
+                token = tokenizer.decode([token_idx])
+                f.write(f"Token: {repr(token)} | Prob: {prob_val:.4f}\n")
+            f.write("\n")
+    
 
     def forward(self, pixel_values_a, pixel_values_b, input_ids, attention_mask=None, labels=None):
         
@@ -216,21 +282,32 @@ class VLM(nn.Module):
         visual_embeds = visual_embeds.to(self.language_model.dtype)
 
         # 4. Text embeddings (Batch, Seq, llm_dim)
-        text_embeds = self.language_model.get_input_embeddings()(input_ids)
+        all_text_embeds = self.language_model.get_input_embeddings()(input_ids)
+        # Splice Visuals: [Prompt | Visual | Caption]
+        split_idx = self._get_splice_idx(input_ids)
 
         # 5. Concatenate
-        inputs_embeds = torch.cat([visual_embeds, text_embeds], dim=1)
+        inputs_embeds = torch.cat([
+            all_text_embeds[:, :split_idx, :],
+            visual_embeds,
+            all_text_embeds[:, split_idx:, :]
+        ], dim=1)
 
         # 6. Mask Handling
         if attention_mask is not None:
-            visual_mask = torch.ones((attention_mask.size(0), 256), device=attention_mask.device)
-            full_mask = torch.cat([visual_mask, attention_mask], dim=1)
+            visual_mask = torch.ones((input_ids.size(0), visual_embeds.size(1)), device=input_ids.device)
+            full_mask = torch.cat([attention_mask[:, :split_idx], visual_mask, attention_mask[:, split_idx:]], dim=1)
         else:
             full_mask = None
 
         if labels is not None:
             ignore_node = torch.full((labels.size(0), 256), -100, device=labels.device)
-            full_labels = torch.cat([ignore_node, labels], dim=1)
+            full_labels = torch.cat([
+                labels[:, :split_idx],
+                ignore_node,
+                labels[:, split_idx:]
+            ], dim=1)
+            full_labels[full_labels == self.pad_token_id] = -100
         else:
             full_labels = None
 
@@ -241,13 +318,15 @@ class VLM(nn.Module):
             return_dict=True
         )
 
+
     def generate(self, pixel_values_a, pixel_values_b, tokenizer, prompt=None, max_new_tokens=50, device="cuda"):
             """
             Inference method to generate a caption (or answer a VQA prompt) for a given image pair.
             """
             self.eval()
-            # 1. Encode and fusion images
+            
             with torch.no_grad():
+                # 1. Encode and fusion images
                 feat_a = self.vision_encoder(pixel_values_a.to(device))[:, 1:, :]
                 feat_b = self.vision_encoder(pixel_values_b.to(device))[:, 1:, :]
 
@@ -257,22 +336,38 @@ class VLM(nn.Module):
                     fused_feat = feat_b - feat_a
 
                 # 2. Project to LLM space
-                visual_embeds = self.projector(fused_feat)
-                visual_embeds = visual_embeds.to(self.language_model.dtype)
+                visual_embeds = self.projector(fused_feat).to(self.language_model.dtype)
 
                 # 3. Prepare the prompt
                 current_prompt = prompt if prompt is not None else self.prompt
-                input_ids = tokenizer(current_prompt, return_tensors="pt").input_ids.to(device)
-                text_embeds = self.language_model.get_input_embeddings()(input_ids)
+                formatted_prompt = f"<|im_start|>user\nDescribe the changes between the images. Do not repeat file paths.\n{current_prompt}<|im_end|>\n<|im_start|>assistant\n"
+                input_ids = tokenizer(formatted_prompt, return_tensors="pt").input_ids.to(device)
+                all_text_embeds = self.language_model.get_input_embeddings()(input_ids)
 
-                # 4. Concatenate visual prefix with prompt
-                inputs_embeds = torch.cat([visual_embeds, text_embeds], dim=1)
-                inputs_embeds = inputs_embeds.to(self.language_model.dtype)
-
-                attention_mask = torch.ones(inputs_embeds.shape[:2], dtype=torch.long, device=device)
+                # 4. Splice: [Prompt | Visual | Caption]
+                split_idx = self._get_splice_idx(input_ids)
+   
+                inputs_embeds = torch.cat([
+                all_text_embeds[:, :split_idx, :],
+                visual_embeds,
+                all_text_embeds[:, split_idx:, :]
+            ], dim=1)
+                
+                visual_mask = torch.ones((1, 256), device=device)
+                attention_mask = torch.cat([
+                                torch.ones((1, split_idx), device=device),
+                                visual_mask,
+                                torch.ones((1, input_ids.shape[1] - split_idx), device=device)
+                                ], dim=1)
 
                 # 5. Generate tokens
                 dynamic_min_tokens = min(15, max_new_tokens)
+
+                stop_token_ids = [
+                    tokenizer.eos_token_id,
+                    tokenizer.convert_tokens_to_ids("<|im_end|>"),
+                    tokenizer.convert_tokens_to_ids("<|endoftext|>")
+                ]
 
                 output_ids = self.language_model.generate(
                     inputs_embeds=inputs_embeds,
@@ -281,7 +376,7 @@ class VLM(nn.Module):
                     min_new_tokens=dynamic_min_tokens, 
                     do_sample=False, # greedy decoding for consistent metrics
                     num_beams=1, # speed up validation
-                    eos_token_id=tokenizer.eos_token_id,
+                    eos_token_id=stop_token_ids,
                     pad_token_id=tokenizer.pad_token_id
                 )
 
@@ -310,34 +405,40 @@ class VLM(nn.Module):
         # 2. Clean padding from the dataloader tensors
         # Dataloader pads to max_length (128), which breaks inference. We strip it here.
         pad_id = tokenizer.pad_token_id
+
+        def prepare_inputs(ids):
+            mask = (ids != pad_id)
+            clean_ids = ids[mask].unsqueeze(0)
+            text_embeds = self.language_model.get_input_embeddings()(clean_ids).to(self.language_model.dtype)
+            # Find splice point
+            split_idx = self._get_splice_idx(ids)
+            print(f"DEBUG: Token indices before splice: {ids[0][:split_idx].tolist()}")
+            # Splice: [Prompt | Visual | Caption]
+            inputs = torch.cat([text_embeds[:, :split_idx, :], visual_embeds, text_embeds[:, split_idx:, :]], dim=1)
+
+            
+            # Mask: [Prompt (1) | Visual (1) | Caption (1)]
+            mask = torch.ones((1, inputs.shape[1]), device=device)
+            return inputs, mask, split_idx
         
-        # Squeeze in case dataloader batched it, then remove padding, then add batch dim back
-        uncond_ids = input_ids_base.squeeze()
-        uncond_ids = uncond_ids[uncond_ids != pad_id].unsqueeze(0)
-        
-        cond_ids = input_ids_guided.squeeze()
-        cond_ids = cond_ids[cond_ids != pad_id].unsqueeze(0)
-
-        # 3. Get text embeddings
-        uncond_text_embeds = self.language_model.get_input_embeddings()(uncond_ids)
-        cond_text_embeds = self.language_model.get_input_embeddings()(cond_ids)
-
-        uncond_inputs = torch.cat([visual_embeds, uncond_text_embeds], dim=1)
-        cond_inputs = torch.cat([visual_embeds, cond_text_embeds], dim=1)
-
-        # 4. Initialize KV Caches for fast generation
+        uncond_inputs, uncond_mask, _ = prepare_inputs(input_ids_base)
+        cond_inputs, cond_mask, _ = prepare_inputs(input_ids_guided)
+    
+        # 3. Initialize KV Caches for fast generation
         uncond_past = None
         cond_past = None
         uncond_curr_input = uncond_inputs
         cond_curr_input = cond_inputs
+        curr_mask = cond_mask
         
         generated_ids = []
 
-        # 5. The MARINE Autoregressive Loop
+        # 4. The MARINE Autoregressive Loop
         for t in range(max_new_tokens):
             uncond_outputs = self.language_model(
                 inputs_embeds=uncond_curr_input if t == 0 else None,
                 input_ids=uncond_curr_input if t > 0 else None,
+                attention_mask=curr_mask,
                 past_key_values=uncond_past,
                 use_cache=True
             )
@@ -347,6 +448,7 @@ class VLM(nn.Module):
             cond_outputs = self.language_model(
                 inputs_embeds=cond_curr_input if t == 0 else None,
                 input_ids=cond_curr_input if t > 0 else None,
+                attention_mask=curr_mask,
                 past_key_values=cond_past,
                 use_cache=True
             )
@@ -356,15 +458,17 @@ class VLM(nn.Module):
             # The CFG Formula
             final_logits = (guidance_strength * cond_logits) + ((1.0 - guidance_strength) * uncond_logits)
             
+            self.log_logits(final_logits, tokenizer)
+
             next_token = torch.argmax(final_logits, dim=-1).unsqueeze(-1)
             generated_ids.append(next_token.item())
             
             # Stop if the model generates EOS or Qwen's <|im_end|> token
-            im_end_id = tokenizer.convert_tokens_to_ids("<|im_end|>")
-            if next_token.item() == tokenizer.eos_token_id or next_token.item() == im_end_id:
+            if next_token.item() in stop_tokens:
                 break
                 
             uncond_curr_input = next_token
             cond_curr_input = next_token
+            curr_mask = torch.cat([curr_mask, torch.ones((1, 1), device=device)], dim=1)
 
         return tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
