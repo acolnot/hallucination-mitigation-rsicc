@@ -79,7 +79,7 @@ class SecondCCDataset(Dataset):
         llm_prompt,
         tags_cache_name="report_llm",
         caption_method="none",
-        max_length=128,
+        max_length=350,
         merge_captions_path=None,
         pope_threshold=0.005,
     ):
@@ -223,6 +223,7 @@ class SecondCCDataset(Dataset):
             raise ValueError(f"Unknown caption_method: '{self.caption_method}'. Use: {valid}")
 
         # ── Tokenisation ─────────────────────────────────────────────────────
+        
         system_msg = "You are an expert satellite imagery analyst. Be concise and factual."
 
         prompt_prefix = (

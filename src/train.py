@@ -185,19 +185,15 @@ def train(args):
                 for i, image_probes in enumerate(batch_probes):
                     image_answers = []
                     for probe in image_probes:
-                        # Generate a very short "Yes/No" answer
-                        if args.marine :
-                            #TODO
-                            pass
-                        else:
-                            ans = model.generate(
-                                pixel_values_a=pix_a[i:i+1],
-                                pixel_values_b=pix_b[i:i+1],
-                                tokenizer=val_dataset.tokenizer,
-                                device=device,
-                                prompt=probe["question"],  # On-the-fly prompt
-                                max_new_tokens=5           # Just enough for "Yes" or "No"
-                            )
+                        
+                        ans = model.generate(
+                            pixel_values_a=pix_a[i:i+1],
+                            pixel_values_b=pix_b[i:i+1],
+                            tokenizer=val_dataset.tokenizer,
+                            device=device,
+                            prompt=probe["question"],  # On-the-fly prompt
+                            max_new_tokens=5           # Just enough for "Yes" or "No"
+                        )
                         image_answers.append(ans)
                     vlm_answers.append(image_answers)
                 
@@ -250,15 +246,21 @@ def train(args):
         
         # 7. Save weights, metrics and captions
         checkpoint_dir = project_root / "data" / "checkpoints" / f"{args.caption_method}_{args.vision_type}_{args.fusion_type}_{args.llm_model}"
-        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        epoch_dir = checkpoint_dir / f"epoch_{epoch+1}"
+        epoch_dir.mkdir(parents=True, exist_ok=True)
         
-        # Weights
-        save_path = checkpoint_dir / f"projector_epoch_{epoch+1}.pt"
-        torch.save(model.projector.state_dict(), save_path)
+        # Save Projector
+        torch.save(model.projector.state_dict(), epoch_dir / "projector.pt")
+        
+        # Save LoRA Adapters
+        model.language_model.save_pretrained(epoch_dir)
 
         if epoch_record['bleu4'] > best_bleu:
             best_bleu = epoch_record['bleu4']
-            torch.save(model.projector.state_dict(), checkpoint_dir / "best_projector.pt")
+            best_dir = checkpoint_dir / "best_model"
+            best_dir.mkdir(parents=True, exist_ok=True)
+            torch.save(model.projector.state_dict(), best_dir / "projector.pt")
+            model.language_model.save_pretrained(best_dir)
         
         # Metrics file
         with open(checkpoint_dir / "metrics.json", "w") as f:

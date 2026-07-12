@@ -340,7 +340,10 @@ class VLM(nn.Module):
 
                 # 3. Prepare the prompt
                 current_prompt = prompt if prompt is not None else self.prompt
-                formatted_prompt = f"<|im_start|>user\nDescribe the changes between the images. Do not repeat file paths.\n{current_prompt}<|im_end|>\n<|im_start|>assistant\n"
+                if "yes or no" in current_prompt.lower():
+                    formatted_prompt = f"<|im_start|>user\n{current_prompt}<|im_end|>\n<|im_start|>assistant\n"
+                else:
+                    formatted_prompt = f"<|im_start|>user\nDescribe the changes between the images. Do not repeat file paths.\n{current_prompt}<|im_end|>\n<|im_start|>assistant\n"
                 input_ids = tokenizer(formatted_prompt, return_tensors="pt").input_ids.to(device)
                 all_text_embeds = self.language_model.get_input_embeddings()(input_ids)
 
@@ -361,7 +364,7 @@ class VLM(nn.Module):
                                 ], dim=1)
 
                 # 5. Generate tokens
-                dynamic_min_tokens = min(15, max_new_tokens)
+                dynamic_min_tokens = 1 if "yes or no" in current_prompt.lower() else min(15, max_new_tokens)
 
                 stop_token_ids = [
                     tokenizer.eos_token_id,
@@ -403,26 +406,24 @@ class VLM(nn.Module):
         visual_embeds = self.projector(fused_feat).to(self.language_model.dtype)
 
         # 2. Clean padding from the dataloader tensors
-        # Dataloader pads to max_length (128), which breaks inference. We strip it here.
         pad_id = tokenizer.pad_token_id
 
         def prepare_inputs(ids):
             mask = (ids != pad_id)
             clean_ids = ids[mask].unsqueeze(0)
+            im_start_indices = (clean_ids[0] == self.im_start_id).nonzero(as_tuple=True)[0]
+            split_idx = im_start_indices[-1].item() if len(im_start_indices) > 0 else clean_ids.shape[1]
             text_embeds = self.language_model.get_input_embeddings()(clean_ids).to(self.language_model.dtype)
-            # Find splice point
-            split_idx = self._get_splice_idx(ids)
-            print(f"DEBUG: Token indices before splice: {ids[0][:split_idx].tolist()}")
-            # Splice: [Prompt | Visual | Caption]
-            inputs = torch.cat([text_embeds[:, :split_idx, :], visual_embeds, text_embeds[:, split_idx:, :]], dim=1)
 
+            part1 = text_embeds[:, :split_idx, :]
+            part2 = text_embeds[:, split_idx:, :]
+            inputs = torch.cat([part1, visual_embeds, part2], dim=1)
             
-            # Mask: [Prompt (1) | Visual (1) | Caption (1)]
             mask = torch.ones((1, inputs.shape[1]), device=device)
-            return inputs, mask, split_idx
+            return inputs, mask
         
-        uncond_inputs, uncond_mask, _ = prepare_inputs(input_ids_base)
-        cond_inputs, cond_mask, _ = prepare_inputs(input_ids_guided)
+        uncond_inputs, uncond_mask = prepare_inputs(input_ids_base)
+        cond_inputs, cond_mask = prepare_inputs(input_ids_guided)
     
         # 3. Initialize KV Caches for fast generation
         uncond_past = None
@@ -432,6 +433,8 @@ class VLM(nn.Module):
         curr_mask = cond_mask
         
         generated_ids = []
+
+        stop_tokens = [tokenizer.eos_token_id, self.im_end_id]
 
         # 4. The MARINE Autoregressive Loop
         for t in range(max_new_tokens):
