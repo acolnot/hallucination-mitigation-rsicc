@@ -3,7 +3,7 @@
 This project implements a Large Vision-Language Model (LVLM) pipeline for Remote Sensing Change Captioning. It features a custom [**MARINE**](https://github.com/Linxi-ZHAO/MARINE) framework designed to mitigate object hallucinations at inference time.
 
 ## Overview
-This repository provides a modular pipeline to train, test, and evaluate LVLMs on the [Second-CC Dataset](https://github.com/ChangeCapsInRS/SecondCC). It supports multi-modal fusion, various vision-encoder backbones based on the CLIP ViT Large Patch 14 architecture (Standard ViT-L-14, RemoteCLIP, SkyCLIP, GeoRSCLIP), and includes a suite of standard generative metrics and specialized hallucination benchmarks.
+This repository provides a modular pipeline to train, test, and evaluate LVLMs on the [Second-CC Dataset](https://github.com/ChangeCapsInRS/SecondCC). It supports multi-modal fusion, various vision-encoder backbones based on the CLIP ViT Large Patch 14 architecture (Standard ViT-L-14, RemoteCLIP, SkyCLIP, GeoRSCLIP) and includes a suite of standard generative metrics and specialized hallucination benchmarks.
 
 ## Project Structure
 
@@ -42,7 +42,7 @@ source .venv/bin/activate
 
 ## Data Preparation
 
-Download the [Second-CC dataset](https://github.com/ChangeCapsInRS/SecondCC) and place it in the project root to match the following structure:
+Create a  ```checkpoint``` folder, download the [Second-CC dataset](https://github.com/ChangeCapsInRS/SecondCC) and place it in the project root to match the following structure:
 
 ```
 project-2-team-1/data/
