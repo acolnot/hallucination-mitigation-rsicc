@@ -1,6 +1,8 @@
 import argparse
 import sys
 from pathlib import Path
+import os
+os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 
 current_dir = Path(__file__).resolve().parent
 if str(current_dir) not in sys.path:

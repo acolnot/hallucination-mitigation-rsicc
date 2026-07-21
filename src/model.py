@@ -60,6 +60,7 @@ class VLM(nn.Module):
         
         # Search the vocabulary for the token string
         self.im_start_id = tokenizer.convert_tokens_to_ids("<|im_start|>")
+        self.im_end_id = tokenizer.convert_tokens_to_ids("<|im_end|>")
         # Ensure we get the ID for 'assistant' as a standalone token
         self.assistant_word_id = tokenizer.encode("assistant", add_special_tokens=False)[0]
 
