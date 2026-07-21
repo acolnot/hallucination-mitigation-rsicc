@@ -25,6 +25,7 @@ project-2-team-1/
 │   ├── model.py           # VLM architecture definition
 │   └── train.py           # Training logic
 ├── README.md           # Project documentation
+├── test/               # Local tests before launching on servers
 ```
 
 ## Installation
