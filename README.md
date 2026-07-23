@@ -3,29 +3,38 @@
 This project implements a Large Vision-Language Model (LVLM) pipeline for Remote Sensing Change Captioning. It features a custom [**MARINE**](https://github.com/Linxi-ZHAO/MARINE) framework designed to mitigate object hallucinations at inference time.
 
 ## Overview
-This repository provides a modular pipeline to train, test, and evaluate LVLMs on the [Second-CC Dataset](https://github.com/ChangeCapsInRS/SecondCC). It supports multi-modal fusion, various vision-encoder backbones based on the CLIP ViT Large Patch 14 architecture (Standard ViT-L-14, RemoteCLIP, SkyCLIP, GeoRSCLIP) and includes a suite of standard generative metrics and specialized hallucination benchmarks.
+
+Remote Sensing Image Change Captioning (RSICC) requires models to compare bi-temporal satellite image pairs ($t_1$ and $t_2$) and generate accurate natural language descriptions detailing spatial and structural alterations (e.g., *"New residential structures were built on former agricultural land"*).
+
+While general-domain LVLMs demonstrate remarkable generative capabilities, they struggle with spatial domain shifts, high background clutter, and fine-grained visual details inherent to satellite data. As a result, they frequently suffer from **object hallucination** : generating plausible-sounding descriptions of changes that are absent in the actual visual evidence.
+
+To address this challenge, our repository provides:
+1. **Bi-Temporal Visual Fusion:** Encoder modules configured to digest image pairs ($t_1, t_2$) using different domain-adapted CLIP backbones (Standard ViT-L-14, RemoteCLIP, SkyCLIP, GeoRSCLIP) fused via feature concatenation or difference operations.
+2. **Inference-Time Guidance (MARINE):** An adapted implementation of Image-Grounded Guidance that extracts visual object tags (via detector ensembles) and steers the Language Model's decoding logits at inference time without requiring re-training.
+3. **Comprehensive Hallucination Benchmarking:** An automated evaluation engine tracking both standard text-quality metrics (BLEU, ROUGE-L, CIDEr, METEOR) and specialized object hallucination metrics (CHAIR, POPE, AMBER).
 
 ## Project Structure
 
 ```text
 project-2-team-1/
-├── data/               # Dataset files and checkpoints
-│   ├── checkpoints/            # Trained model weights
+├── data/               # Dataset, tag caches and checkpoints
+│   ├── checkpoints/            # Saved projector weights (.pt)
 │   ├── tags/                   # Pre-computed tags for MARINE
-│   ├── test/                   # Test set images
-│   ├── train/                  # Training set images
-│   ├── val/                    # Validation set images
-│   └── SECOND-CC-AUG.json      # Captions for the dataset
-│   └── merged-SECOND-CC.json   # Merged captions for the dataset
-├── src/                # Core source code
-│   ├── utils/             # Metric computation and helpers
+│   ├── test/                   # Test split image pairs
+│   ├── train/                  # Training split image pairs
+│   ├── val/                    # Validation split image pairs
+│   └── SECOND-CC-AUG.json      # Caption annotations
+│   └── merged-SECOND-CC.json   # Consensus-summarized reference captions
+├── src/                # Core codebase
+│   ├── utils/             # Metric calculations, tags parsers, merges captions computation
 │   ├── data_loader.py     # Dataset loading and processing
-│   ├── inference.py       # Inference engine and MARINE logic
-│   ├── main.py            # Entry point for train/test modes
-│   ├── model.py           # VLM architecture definition
+│   ├── inference.py       # Custom generation loop for MARINE guidance logic
+│   ├── main.py            # Entry point for training and testing
+│   ├── model.py           # LVLM architecture definition
 │   └── train.py           # Training logic
 ├── README.md           # Project documentation
-├── test/               # Local tests before launching on servers
+├── test/               # Unit tests and local sanity checks
+└── pyproject.toml / uv.lock    # Environment & dependency definitions
 ```
 
 ## Installation
@@ -55,12 +64,37 @@ project-2-team-1/data/
 └── merged-SECOND-CC.json
 ```
 
+To reproduce the merged captions file locally run : 
+
+````
+uv run python /src/utils/precompute_merged_captions.py
+````
+
 ## Usage
 
-To discover all the custom possibilities run :
+The core CLI engine is driven by `src/main.py`. To discover all custom possibilities run :
 ```
 uv run python src/main.py --help
 ```
+#### Complete CLI Argument Reference
+
+| Parameter | Type | Default | Choices / Format | Description |
+| --- | --- | --- | --- | --- |
+| **`--mode`** | `str` | `"train"` | `train`, `test` | Execution run mode for the pipeline. |
+| **`--fusion_type`** | `str` | `"concat"` | `concat`, `diff` | Late fusion strategy for bi-temporal visual embeddings. |
+| **`--vision_type`** | `str` | `"RemoteCLIP"` | `RemoteCLIP`, `SkyCLIP`, `GeoRSCLIP`, `standard` | Vision encoder backbone architecture. |
+| **`--llm_model`** | `str` | `"qwen2.5-7B"` | `qwen2.5-7B`, `vicuna-7b`, `mistral-7b`, `llama2-7b` | Large Language Model used for text generation. |
+| **`--caption_method`** | `str` | `"merge"` | `one`, `two`, `three`, `four`, `five`, `random`, `merge`, `all` | Strategy for selecting the ground-truth caption annotation. |
+| **`--merge_captions_path`** | `str` | `"data/merged-SECOND-CC.json"` | File path | Path to pre-processed merged captions JSON file (used when `--caption_method merge`). |
+| **`--prompt`** | `str` | `"Describe the changes between the first image and the second image."` | Text string | Task instruction prompt fed to the LLM. |
+| **`--batch_size`** | `int` | `1` | Integer | Batch size for training and evaluation data loaders. |
+| **`--epochs`** | `int` | `5` | Integer | Total training epochs. |
+| **`--lr`** | `float` | `1e-4` | Float | Base learning rate for optimization. |
+| **`--marine`** | `flag` | `False` | Boolean flag | Activates logit-level contrastive guidance (Image-Grounded Guidance) during inference. |
+| **`--guidance_strength`** | `float` | `0.7` | Float | Scaling multiplier factor ($\gamma$) for MARINE logit guidance. |
+| **`--tags_cache`** | `str` | `"report_rule.json"` | Filename / Path | Filename of pre-computed object detection tags JSON cache to load for MARINE. |
+| **`--checkpoint`** | `str` | *None* | File path | Path to saved model weights (`.pt`) for evaluation mode. |
+| **`--report_output`** | `str` | `"report"` | Filename / Path | Output file path to write generated captions and evaluation results. |
 
 ### 1. Training
 
@@ -79,7 +113,17 @@ uv run python src/main.py \
     --lr 1e-4
 ```
 
-### 2. Testing
+### 2. Extracting tags
+
+To compute the tags list for each sample in the dataset before running MARINE at inference time. It uses the precomputed tags list for each detector and aggregates them depending on the strategy.
+
+````
+uv run src/utils/prepare_tags.py \
+    --strategy llm/rule \
+    --output_name report_llm/rule
+````
+
+### 3. Testing
 
 ```
 uv run python src/main.py \
