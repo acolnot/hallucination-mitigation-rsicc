@@ -9,6 +9,4 @@ extract_tags.sh
 evaluate_merged_captions.sh
 merge_captions.sh
 src/utils/plots/
-src/utils/plot_metrics.py 
 ITC-OVAD/
-logits_log.txt
