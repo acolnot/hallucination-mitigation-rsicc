@@ -1,3 +1,12 @@
+"""
+Main execution script for bi-temporal LVLM training, evaluation and hallucination mitigation.
+
+This script serves as the central entry point for the project. 
+It parses command-line arguments to configure model backbones (Vision Encoders, LLMs, Projectors), 
+sets up data loaders and launches either model training or evaluation (including MARINE-guided 
+hallucination mitigation) over the SECOND-CC dataset.
+"""
+
 import argparse
 import sys
 from pathlib import Path
@@ -33,7 +42,7 @@ def main():
     parser.add_argument("--guidance_strength", type=float, default=0.7, help="Gamma logit scaling multiplier factor.")
     parser.add_argument("--tags_cache", type=str, default="report_rule.json", help="Name of the pre-computed tags JSON cache file to load.")
     
-    # Test
+    # Test arguments
     parser.add_argument("--checkpoint", type=str, help="Path to weights for eval mode")
     parser.add_argument("--report_output", type=str, default="report", help="Name of the file to write the generated captiond and evaluation results into.")
 

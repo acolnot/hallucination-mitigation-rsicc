@@ -1,3 +1,13 @@
+"""
+Multi-detector tag aggregation pipeline for MARINE.
+
+This module processes object detection tags extracted from multiple vision models 
+(YOLO-World, Grounding DINO, OVA-Det) across bi-temporal remote sensing image pairs. 
+It reconciles conflicting detector outputs using either a rule-based majority 
+voting strategy or an LLM-driven synthesis (Mistral-7B) to construct 
+unified, change-aware visual guidance tags for the MARINE framework.
+"""
+
 import json
 import torch
 import argparse
@@ -5,20 +15,26 @@ from pathlib import Path
 from collections import Counter
 from transformers import AutoTokenizer, AutoModelForCausalLM
 
-# DYNAMIC PATH
+# Set up dynamic path for server
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 TAGS_DIR = PROJECT_ROOT / "data" / "tags"
 DETECTOR_FILES = ["yolo_tags.json", "dino_tags.json", "ova_tags.json"]
 
 def get_consensus_tags(all_detections_for_image):
-    """Rule-based: Majority voting (Threshold >= 2 detectors)."""
+    """Computes consensus tags across multiple object detectors using majority voting."""
+
+    # 1. Extract all raw tags predicted by each detector for temporal frames A and B
     a_tags = [tag for det in all_detections_for_image for tag in det.get("A", [])]
     b_tags = [tag for det in all_detections_for_image for tag in det.get("B", [])]
+
+    # 2. Retain tags that appear in at least 2 out of 3 detector outputs
     return ([t for t, c in Counter(a_tags).items() if c >= 2], 
             [t for t, c in Counter(b_tags).items() if c >= 2])
 
 def aggregate_via_llm(all_dets, model, tokenizer, device):
-    """LLM-based: Uses the VLM to resolve detector conflicts."""
+    """Reconciles multi-detector predictions into a change caption using an LLM."""
+
+    # 1. Define instructions with strict domain labels, verbs, and output format constraints
     system_prompt = (
         "You are an expert satellite imagery analyst. "
         "Reconcile the provided detector outputs into a concise summary of land-cover changes. "
@@ -35,6 +51,8 @@ def aggregate_via_llm(all_dets, model, tokenizer, device):
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt}
     ]
+
+    # 2. Format messages using the model's chat template
     encoded = tokenizer.apply_chat_template(
         messages, 
         add_generation_prompt=True, 
@@ -42,6 +60,8 @@ def aggregate_via_llm(all_dets, model, tokenizer, device):
     )
     inputs = encoded.input_ids.to(device)
     attention_mask = encoded.attention_mask.to(device)
+
+    # 3. Generate aggregated textual response greedily without gradient tracking
     with torch.no_grad():
         outputs = model.generate(
             inputs, 
@@ -59,6 +79,8 @@ def create_unified_caption(tags_a, tags_b):
     set_a, set_b = set(tags_a), set(tags_b)
     all_tags = sorted(list(set_a | set_b))
     phrases = []
+
+    # Derive change dynamics by comparing set intersections and differences
     for tag in all_tags:
         if tag in set_b and tag not in set_a: phrases.append(f"{tag} appeared")
         elif tag in set_a and tag not in set_b: phrases.append(f"{tag} disappeared")
@@ -66,6 +88,7 @@ def create_unified_caption(tags_a, tags_b):
     return ", ".join(phrases) if phrases else "no significant land-cover change detected"
 
 def main():
+    """Main execution loop for tag aggregation and guidance generation."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--strategy", choices=["rule", "llm"], default="rule")
     parser.add_argument("--output_name", default="report_rule")

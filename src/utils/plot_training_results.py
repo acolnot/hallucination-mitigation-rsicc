@@ -1,3 +1,11 @@
+"""
+Training metrics plotting utility.
+
+This script loads the `metrics.json` file generated during LVLM training and plots
+the model's loss convergence alongside validation caption quality metrics 
+(BLEU-4, ROUGE-L, CIDEr, METEOR) across epochs using Seaborn and Matplotlib.
+"""
+
 import json
 import argparse
 from pathlib import Path
@@ -14,7 +22,7 @@ def plot_training_results(json_path, output_path):
 
     sns.set_theme(style="whitegrid", context="paper", font_scale=1.2)
 
-    # Load training data
+    # 1. Load training data
     with open(file_path, "r") as f:
         data = json.load(f)
 
@@ -32,7 +40,7 @@ def plot_training_results(json_path, output_path):
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5), dpi=300)
 
-    # 1. Plot training loss
+    # 2. Plot training loss
     ax1.plot(epochs, losses, marker='o', color='#d62728', linewidth=2, label='Train Loss')
     ax1.set_title("Model Convergence (Training Loss)", fontweight='bold')
     ax1.set_xlabel("Epoch")
@@ -40,7 +48,7 @@ def plot_training_results(json_path, output_path):
     ax1.set_xticks(epochs) 
     ax1.legend()
 
-    # 2. Plot evaluation metrics
+    # 3. Plot evaluation metrics
     ax2.plot(epochs, rougeL, marker='s', color="#FF0000", linewidth=2, label='ROUGE-L')
     ax2.plot(epochs, meteor, marker='^', color="#11ff00", linewidth=2, label='METEOR')
     ax2.plot(epochs, cider, marker='D', color="#ff8c00", linewidth=2, label='CIDEr')

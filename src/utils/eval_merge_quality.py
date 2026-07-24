@@ -1,3 +1,12 @@
+"""
+Merged caption quality pipeline.
+
+This script evaluates the textual quality of merged change captions 
+against reference descriptions in the SECOND-CC dataset. 
+It computes standard natural language generation (NLG) metrics (BLEU-4, ROUGE-L, CIDEr, METEOR) 
+and exports a formatted summary report.
+"""
+
 import json
 import torch
 from pathlib import Path
@@ -37,7 +46,7 @@ def eval_merge_quality(merge_json_path, original_json_path, output_file="merge_q
     if not all_preds:
         return "No matching samples found to evaluate."
 
-    # 4. Compute Metrics
+    # 4. Compute metrics
     results = evaluator.compute_caption_quality(all_preds, all_targets)
     
     # 5. Write to file

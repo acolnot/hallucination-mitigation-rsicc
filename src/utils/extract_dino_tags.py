@@ -1,3 +1,12 @@
+"""
+Grounding DINO Feature Extraction Pipeline for RSICC.
+
+This script leverages Grounding DINO's deep vision-language cross-attention to 
+detect complex, fine-grained visual instances in the SECOND-CC dataset. It extracts 
+and saves grounding object tags from bi-temporal satellite image pairs (t1, t2) 
+for use in the MARINE hallucination mitigation pipeline.
+"""
+
 import json
 import torch
 from pathlib import Path
@@ -5,12 +14,12 @@ from PIL import Image
 from tqdm import tqdm
 from transformers import AutoProcessor, AutoModelForZeroShotObjectDetection
 
-# 1. SETUP ALL ABSOLUTE SERVER PATHS
+# 1. Set up server paths
 PROJECT_ROOT = Path("/home/apolline/project-2-team-1")
 JSON_PATH = PROJECT_ROOT / "data" / "SECOND-CC-AUG.json"  
 OUTPUT_PATH = PROJECT_ROOT / "data" / "tags" / "dino_tags.json"
 
-# 2. CHOOSE DEVICE AND LOAD NATIVE HUGGING FACE MODEL
+# 2. Choose device and load paths
 device = "cuda" if torch.cuda.is_available() else "cpu"
 print(f"Targeting compute device: {device}")
 
@@ -19,12 +28,12 @@ print(f"Loading {model_id} from Hugging Face Hub...")
 processor = AutoProcessor.from_pretrained(model_id)
 model = AutoModelForZeroShotObjectDetection.from_pretrained(model_id).to(device)
 
-# 3. DEFINE YOUR GEOGRAPHICAL TARGET VOCABULARY
+# 3. Define target vocabulary
 VOCABULARY = ["building", "road", "water", "vegetation", "vehicle"]
 # Grounding DINO expects lower-case items separated by a period and a space
 TEXT_PROMPT = " . ".join(VOCABULARY) + " ."
 
-# 4. LOAD THE DATASET INDEX
+# 4. Load dataset index
 with open(JSON_PATH, "r") as f:
     full_data = json.load(f)
 all_samples = full_data.get("images", [])
@@ -36,18 +45,18 @@ def get_image_tags(image_path, text_prompt, conf_threshold=0.35):
     try:
         image = Image.open(image_path).convert("RGB")
     except Exception:
-        return [] # Skip gracefully if file corrupted
+        return []
 
-    # Prepare inputs natively
+    # 1. Prepare inputs natively
     inputs = processor(images=image, text=text_prompt, return_tensors="pt").to(device)
     
     with torch.no_grad():
         outputs = model(**inputs)
     
-    # Format target size as a tensor of (height, width)
+    # 2. Format target size as a tensor of (height, width)
     target_sizes = torch.tensor([image.size[::-1]]).to(device)
     
-    # Post-process to filter predictions by confidence thresholds
+    # 3. Post-process to filter predictions by confidence thresholds
     results = processor.post_process_grounded_object_detection(
         outputs,
         inputs.input_ids,
@@ -56,11 +65,11 @@ def get_image_tags(image_path, text_prompt, conf_threshold=0.35):
         target_sizes=target_sizes
     )
     
-    # Extract textual labels strings directly from the predictions dictionary
+    # 4. Extract textual labels strings directly from the predictions dictionary
     detected_labels = results[0].get("labels", [])
     return list(set(detected_labels))
 
-# 5. EXECUTE THE IMAGE PROCESSING LOOP
+# 5. Execute image processing loop 
 print(f"Beginning zero-shot tag extraction for {len(all_samples)} image pairs...")
 model.eval()
 
@@ -71,7 +80,6 @@ for sample in tqdm(all_samples):
     path_a = PROJECT_ROOT / "data" / split / "rgb" / "A" / img_name
     path_b = PROJECT_ROOT / "data" / split / "rgb" / "B" / img_name
     
-    # Skip processing pair if either time frame image is missing on disk
     if not (path_a.exists() and path_b.exists()):
         continue
         
@@ -83,7 +91,7 @@ for sample in tqdm(all_samples):
         "B": tags_b
     }
 
-# 6. SAVE CACHE LAYER TO DISK
+# 6. Save
 OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
 with open(OUTPUT_PATH, "w") as f:
     json.dump(tag_cache, f, indent=4)
