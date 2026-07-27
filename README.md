@@ -19,6 +19,7 @@ To address this challenge, our repository provides:
 project-2-team-1/
 ├── data/               # Dataset, tag caches and checkpoints
 │   ├── checkpoints/            # Saved projector weights (.pt)
+|   ├── plots/                  # Plots of evaluation with metrics
 │   ├── tags/                   # Pre-computed tags for MARINE
 │   ├── test/                   # Test split image pairs
 │   ├── train/                  # Training split image pairs
@@ -32,8 +33,9 @@ project-2-team-1/
 │   ├── main.py            # Entry point for training and testing
 │   ├── model.py           # LVLM architecture definition
 │   └── train.py           # Training logic
-├── README.md           # Project documentation
 ├── test/               # Unit tests and local sanity checks
+├── README.md           # Project documentation
+├── report.pdf          # Final report detailing methodology, setup and findings
 └── pyproject.toml / uv.lock    # Environment & dependency definitions
 ```
 
